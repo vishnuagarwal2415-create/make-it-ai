@@ -1,0 +1,21 @@
+# Render Blueprint: on render.com choose New > Blueprint and pick this repository.
+# Data is stored in Postgres (e.g. a free Neon database): paste its connection string as DATABASE_URL.
+services:
+  - type: web
+    name: make-it-ai
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/status
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "1"
+      - key: DATABASE_URL
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: MAKEITAI_AI_PER_HOUR
+        value: "60"

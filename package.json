@@ -1,0 +1,25 @@
+{
+  "name": "make-it-ai",
+  "version": "1.0.0",
+  "description": "Describe a problem, get a complete personalized AI solution you can use anytime, plus a Cluster Library of everyday AIs.",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "build:hosted": "node hosted/build.mjs",
+    "test:pg": "node test/pg-run.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "devDependencies": {
+    "embedded-postgres": "^19.0.0-beta.20"
+  }
+}
