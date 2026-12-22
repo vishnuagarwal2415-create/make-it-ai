@@ -3,7 +3,7 @@ import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { store, userDto } from "./db.js";
-import { aiMode, aiJson, aiChat, AIError, MODEL } from "./ai.js";
+import { aiMode, aiJson, aiChat, aiResearch, webAvailable, AIError, MODEL } from "./ai.js";
 import { hashPassword, verifyPassword, createSession, destroySession, setSessionCookie, clearSessionCookie, requireAuth } from "./auth.js";
 
 const str = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -24,6 +24,35 @@ function rateLimiter(max, windowMs) {
   };
 }
 const AI_PER_HOUR = Number(process.env.MAKEITAI_AI_PER_HOUR) || 60;
+const HEARTBEAT_MS = Number(process.env.MAKEITAI_HEARTBEAT_MS) || 15000;
+const MAX_PROMPT = 200000;
+
+/**
+ * Answer with JSON from a slow AI call. The AI can think for minutes without sending anything, and proxies drop
+ * silent connections, so whitespace (ignored by JSON.parse) goes out every few seconds until the answer is ready.
+ * Once that has started the status is already 200, so a late failure is reported as {error} in the body.
+ * run(signal) is aborted when the browser goes away.
+ */
+async function slowJson(res, run) {
+  const abort = new AbortController();
+  res.on("close", () => { if (!res.writableFinished) abort.abort(); });
+  const timer = setInterval(() => {
+    if (!res.headersSent) res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
+    res.write(" ");
+  }, HEARTBEAT_MS);
+  try {
+    const out = await run(abort.signal);
+    clearInterval(timer);
+    if (abort.signal.aborted) return;
+    if (res.headersSent) res.end(JSON.stringify(out)); else res.json(out);
+  } catch (err) {
+    clearInterval(timer);
+    if (abort.signal.aborted) return;
+    if (!res.headersSent) throw err;
+    if (!(err instanceof AIError)) console.error(err);
+    res.end(JSON.stringify({ error: err instanceof AIError ? err.message : "Something went wrong.", status: err.status || 500 }));
+  }
+}
 
 const MEDIA_RE = /^data:(image\/(?:jpeg|png|webp|gif)|application\/pdf);base64,([A-Za-z0-9+/=]+)$/;
 /** Validate data-URL photos and PDFs from the browser into Claude image/document blocks (max 4, ~9 MB each). */
@@ -52,7 +81,7 @@ export function createApp() {
   app.use("/api/auth/signup", (req, res, next) => (authLimit(`s:${req.ip}`) ? next() : bad(res, "Too many attempts. Try again in a few minutes.", 429)));
   const aiGate = (req, res, next) => (aiLimit(req.user.id) ? next() : bad(res, `You've reached the limit of ${AI_PER_HOUR} AI requests per hour. Please try again later.`, 429));
 
-  app.get("/api/status", (req, res) => res.json({ ok: true, aiMode: aiMode(), model: aiMode() === "live" ? MODEL : null }));
+  app.get("/api/status", (req, res) => res.json({ ok: true, aiMode: aiMode(), model: aiMode() === "live" ? MODEL : null, web: webAvailable() }));
 
   // ---------------- Auth ----------------
   app.post("/api/auth/signup", h(async (req, res) => {
@@ -124,10 +153,18 @@ export function createApp() {
 
   // ---------------- AI proxy ----------------
   app.post("/api/ai/json", requireAuth, aiGate, h(async (req, res) => {
-    const prompt = str(req.body?.prompt, 60000);
+    const prompt = str(req.body?.prompt, MAX_PROMPT + 1);
     if (!prompt) return bad(res, "Prompt is empty.");
+    if (prompt.length > MAX_PROMPT) return bad(res, "That's too much text for one request. Try something shorter.", 413);
     const tier = ["quick", "medium"].includes(req.body?.tier) ? req.body.tier : "default";
-    res.json({ value: await aiJson(prompt, tier, cleanImages(req.body?.images)) });
+    const images = cleanImages(req.body?.images);
+    await slowJson(res, async (signal) => ({ value: await aiJson(prompt, tier, images, signal) }));
+  }));
+
+  app.post("/api/ai/research", requireAuth, aiGate, h(async (req, res) => {
+    const prompt = str(req.body?.prompt, 6000);
+    if (!prompt) return bad(res, "Prompt is empty.");
+    await slowJson(res, (signal) => aiResearch(prompt, signal));
   }));
 
   app.post("/api/ai/chat", requireAuth, aiGate, h(async (req, res) => {
@@ -148,15 +185,17 @@ export function createApp() {
 
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive", "X-Accel-Buffering": "no" });
     const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    const beat = setInterval(() => res.write(": keep-alive\n\n"), HEARTBEAT_MS);
     const abort = new AbortController();
     res.on("close", () => { if (!res.writableFinished) abort.abort(); });
     try {
-      const r = await aiChat({ system, messages, kind, signal: abort.signal, onText: (t) => send("delta", { text: t }) });
+      const r = await aiChat({ system, messages, kind, web: !!req.body?.web, signal: abort.signal, onText: (t) => send("delta", { text: t }), onSearch: () => send("search", {}) });
       if (r.replaced) send("replace", { text: r.text });
+      if (r.sources?.length) send("sources", { sources: r.sources });
       if (!r.aborted) send("done", {});
     } catch (err) {
       send("error", { error: err instanceof AIError ? err.message : "Something went wrong." });
-    }
+    } finally { clearInterval(beat); }
     res.end();
   }));
 

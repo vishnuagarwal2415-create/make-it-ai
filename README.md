@@ -1,6 +1,14 @@
 # Make It AI
 
-**New: solutions that use your device, not just chat.**
+**New: a real build process behind every solution.**
+1. **Research**: while you answer the questions, Claude looks up what works on the web. Only general topics are searched, never your personal details. The sources are linked in the solution.
+2. **Design**: Claude acts as the right specialist and designs tools around your answers and the research.
+3. **Second check**: automatic checks find broken formulas, gaps in scores, impossible goals and invalid tools; a second expert pass fixes them and anything weak or generic.
+4. **Code, run, repair**: custom apps are run in a hidden phone-sized sandbox that clicks the buttons and fills the inputs. Errors, empty screens and sideways scrolling go back to Claude to fix (up to three times).
+
+The coach can also **act**: its replies carry buttons that log your numbers, add to a checklist, open a tool, build a new tool or change the plan. Nothing happens until you tap. The globe button makes it search the web for the next answer.
+
+**Also: solutions that use your device, not just chat.**
 - **Camera + vision AI**: the `photo_check` tool photographs (or uploads) skin, meals, posture, plants, rooms, receipts or documents (PDFs too); Claude analyses each one, tracks numbers over time and compares with earlier checks.
 - **Voice**: the `voice_practice` tool is a spoken role-play (interviews, languages, public speaking, hard conversations). It speaks its lines aloud, listens to your answer and gives scored feedback with better phrases.
 - **Coach that sees and hears**: dictation, photo/file/PDF attachments, sharing your location for local advice, read-aloud replies, hands-free **voice mode**, chat export.
@@ -45,7 +53,9 @@ ANTHROPIC_API_KEY=sk-... npm start     # http://localhost:3000
 ```
 Without a key the app runs in **sample mode**: everything works, and answers come from built-in samples.
 
-Settings: `PORT`, `MAKEITAI_DB` (SQLite path, default `data/makeitai.db`), `MAKEITAI_MODEL`, `MAKEITAI_DEMO=1`, `MAKEITAI_FALLBACKS=off`.
+Settings: `PORT`, `MAKEITAI_DB` (SQLite path, default `data/makeitai.db`), `MAKEITAI_MODEL`, `MAKEITAI_DEMO=1`, `MAKEITAI_FALLBACKS=off`, `MAKEITAI_WEB=off` (no web research), `MAKEITAI_AI_PER_HOUR`, `MAKEITAI_HEARTBEAT_MS`.
+
+One build makes about 5 to 10 Claude requests (questions, research, design, review, and code for each custom app plus repairs), and web searches are billed by Anthropic on top of tokens.
 
 ## Deploy for customers (free: Render + Neon)
 The server version is the one to give customers: anyone can sign up with an email and password, and everything is saved in your database.
@@ -62,7 +72,7 @@ Protection that's built in: each user gets at most 60 AI requests an hour (`MAKE
 ## Architecture
 - `public/js/core.js`: the data model, prompts, solution builder, memory, reminders, insights and coach. It runs in the browser on top of a platform adapter.
 - `public/js/modules.js`: the tools' UI. `public/js/app.js`: the app shell and screens.
-- `public/js/platform-server.js`: talks to the Express server. The server (`server/`) provides accounts (scrypt and cookie sessions), a per-user document store in SQLite (`kv` table), and Claude proxy endpoints (`/api/ai/json`, `/api/ai/chat` over SSE). The API key stays on the server.
+- `public/js/platform-server.js`: talks to the Express server. The server (`server/`) provides accounts (scrypt and cookie sessions), a per-user document store in SQLite (`kv` table), and Claude proxy endpoints (`/api/ai/json`, `/api/ai/research`, `/api/ai/chat` over SSE). Slow answers send keep-alive bytes so proxies don't cut the connection. The API key stays on the server.
 - `public/js/platform-hosted.js` plus `npm run build:hosted` produce `hosted/dist/make-it-ai.html`, a single-file version for claude.ai. It uses the viewer's own Claude and private per-user storage.
 
 ## Tests
@@ -70,4 +80,4 @@ Protection that's built in: each user gets at most 60 AI requests an hour (`MAKE
 npm test          # SQLite
 npm run test:pg   # the API tests against a throwaway local Postgres
 ```
-Covers the API (auth, document store validation and isolation, account deletion, AI endpoints) and the core logic (solution building in sample and mocked-AI modes, normalization, streaks, trackers, coach chat).
+Covers the API (auth, document store validation and isolation, account deletion, AI endpoints) and the core logic (solution building in sample and mocked-AI modes, normalization, streaks, trackers, coach chat). `test/live.test.js` runs the server against a fake Claude API: web search, paused turns, heartbeats, JSON repair and errors.

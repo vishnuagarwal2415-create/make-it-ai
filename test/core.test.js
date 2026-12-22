@@ -7,11 +7,11 @@ import vm from "node:vm";
 function loadCore({ ai = null } = {}) {
   const store = new Map();
   const ctx = vm.createContext({ console, structuredClone, setTimeout, clearTimeout, AbortController, Date, Math, JSON });
-  const platform = `const Platform = { kind: "test", ai: { available: ${!!ai}, json: (...a) => globalThis.__ai.json(...a), chat: (...a) => globalThis.__ai.chat(...a) },
+  const platform = `const Platform = { kind: "test", ai: { available: ${!!ai}, web: ${!!ai?.research}, research: (...a) => globalThis.__ai.research(...a), json: (...a) => globalThis.__ai.json(...a), chat: (...a) => globalThis.__ai.chat(...a) },
     store: { async loadAll() { return Object.fromEntries(globalThis.__store); }, async set(k, v) { globalThis.__store.set(k, structuredClone(v)); }, async del(k) { globalThis.__store.delete(k); } } };`;
   ctx.__store = store;
   ctx.__ai = ai;
-  const src = ["icons", "library", "demo"].map((f) => fs.readFileSync(`public/js/${f}.js`, "utf8")).join("\n") + "\n" + platform + "\n" + fs.readFileSync("public/js/core.js", "utf8") + "\nObject.assign(globalThis, { Core, dayKey, addDays, normalizeModule, compileFormula, extractCode, checkCode, MAX_APPS });";
+  const src = ["icons", "library", "demo"].map((f) => fs.readFileSync(`public/js/${f}.js`, "utf8")).join("\n") + "\n" + platform + "\n" + fs.readFileSync("public/js/core.js", "utf8") + "\nObject.assign(globalThis, { Core, dayKey, addDays, normalizeModule, compileFormula, extractCode, checkCode, auditModules, applyReview, splitActions, MAX_APPS });";
   vm.runInContext(src, ctx);
   return { Core: ctx.Core, store, ctx };
 }
@@ -51,7 +51,8 @@ test("routine streak, tracker series and coach chat", async () => {
   let streamed = "";
   const reply = await Core.sendMessage(c.id, "How am I doing?", (t) => { streamed = t; });
   assert.ok(reply.length > 20);
-  assert.equal(streamed, reply);
+  assert.equal(streamed.trim(), ctx.splitActions(reply).text);
+  assert.equal(ctx.splitActions(reply).actions[0].do, "open");
   assert.equal(Core.conversation(c.id).messages.length, 2);
   assert.equal(Core.conversation(c.id).title, "How am I doing?");
 });
@@ -80,7 +81,7 @@ test("live mode: AI output is normalized; invalid modules dropped; memory saved;
   const b = await Core.startBuild("I want to run a 5K race this summer");
   assert.deepEqual(b.known, ["Has a dog"]);
   const s = await Core.generate(b.id, { q1: "Not at all" });
-  assert.deepEqual(calls, ["quick", "default"]);
+  assert.deepEqual(calls, ["quick", "default", "medium"], "questions, design, then a review");
   assert.deepEqual(s.modules.map((m) => m.type), ["routine", "tracker"]);
   assert.equal(s.modules[0].config.items[0].time, "07:30");
   assert.deepEqual(Core.facts().map((f) => f.text), ["Has a bad knee"]);
@@ -293,4 +294,107 @@ test("photo check and voice practice: normalize, sample mode, live vision and ch
   const stored = live.Core.conversation(c.id).messages[0];
   assert.deepEqual(Array.from(stored.thumbs), ["data:image/jpeg;base64,T"]);
   assert.ok(!JSON.stringify(stored).includes("AAAA"), "full image not stored");
+});
+
+const PLAN = { title: "Sleep Reset", expert: "Sleep specialist", icon: "moon", color: "purple", tagline: "t", category: "Mind & Sleep", summary: "s",
+  modules: [
+    { type: "routine", title: "Evening", config: { items: [{ label: "Dim lights", time: "21:00" }] } },
+    { type: "tracker", title: "Sleep", config: { metrics: [{ label: "Hours", unit: "h", type: "number", min: 0, max: 12, goal: 8 }] } },
+    { type: "calculator", title: "Bedtime", config: { inputs: [{ key: "wake", label: "Wake", default: 7 }], outputs: [{ label: "Bed", formula: "wakes - 8" }] } },
+    { type: "counter", title: "Coffee", config: { items: [{ label: "Cups", goal: 2, better: "lower", step: 1 }] } },
+    { type: "list", title: "Bedroom", config: { items: ["Blackout curtains"] } },
+  ], coach_prompt: "c", first_message: "f", starters: [], memory: [] };
+
+test("deep build: web research feeds the design, the review repairs a broken tool, sources are kept", async () => {
+  const prompts = [];
+  const ai = {
+    async research(p) { prompts.push(["research", p]); return { text: "- CBT-I works best", sources: [{ url: "https://example.org/a", title: "A" }, { url: "javascript:alert(1)", title: "bad" }] }; },
+    async json(p, { tier }) {
+      prompts.push([tier, p]);
+      if (p.includes("intake step")) return { known: [], questions: [{ question: "When do you wake?", options: [] }], research: ["What works for insomnia in adults?"] };
+      if (p.includes("demanding reviewer")) return { fixes: [
+        { action: "replace", title: "Bedtime", module: { type: "calculator", title: "Bedtime", config: { inputs: [{ key: "wake", label: "Wake", default: 7 }], outputs: [{ label: "Bed", formula: "wake + 24 - 8" }] } } },
+        { action: "replace", title: "Evening", module: { type: "routine", title: "Evening", config: { items: [] } } },
+      ], notes: ["Fixed the bedtime maths"] };
+      return structuredClone(PLAN);
+    },
+  };
+  const { Core } = loadCore({ ai });
+  await Core.init({ name: "Priya Example" });
+  const b = await Core.startBuild("I can't sleep, my name is Priya Example and I live in Pune");
+  const events = [];
+  const s = await Core.generate(b.id, { q1: "7am" }, (p) => events.push(p));
+  assert.ok(!prompts.find(([k]) => k === "research")[1].includes("Priya"), "research prompt holds no personal details");
+  assert.equal(prompts.filter(([k]) => k === "research").length, 1, "research runs once");
+  assert.ok(prompts.find(([k]) => k === "default")[1].includes("CBT-I works best"), "design sees the research");
+  assert.match(prompts.at(-1)[1], /"Bedtime" \(calculator\): its config is missing/, "review is told about the defect");
+  assert.deepEqual([...s.modules.map((m) => m.title)], ["Evening", "Sleep", "Bedtime", "Coffee", "Bedroom"], "nothing was lost, and a broken fix never replaced a working tool");
+  assert.equal(s.modules[0].config.items.length, 1);
+  assert.deepEqual(s.sources.map((x) => x.url), ["https://example.org/a"]);
+  assert.deepEqual([...events.filter((e) => e.phase === "stage" && e.state !== "on").map((e) => `${e.id}:${e.state}`)], ["research:done", "design:done", "review:done"]);
+  assert.ok(events.find((e) => e.id === "review" && e.notes)?.notes.includes("Fixed the bedtime maths"));
+  // coach actions
+  const log = { do: "log", tool: "sleep", values: { hours: 7.5, nonsense: 3 } };
+  assert.equal(await Core.runAction(s.id, log), "Logged in Sleep.");
+  await Core.runAction(s.id, { do: "log", tool: "Coffee", values: { Cups: 1 } });
+  await Core.runAction(s.id, { do: "log", tool: "Coffee", values: { Cups: 1 } });
+  await Core.runAction(s.id, { do: "add_item", tool: "Bedroom", items: ["Ear plugs", "Blackout curtains"] });
+  const d = Core.data(s.id), id = (t) => s.modules.find((m) => m.title === t).id;
+  assert.equal(d.logs[id("Sleep")][0].values[0], 7.5);
+  assert.equal(Object.values(d.counters[id("Coffee")])[0][0], 2);
+  assert.deepEqual(d.lists[id("Bedroom")].items.map((x) => x.label), ["Blackout curtains", "Ear plugs"]);
+  assert.equal(Core.resolveAction(s, { do: "open", tool: "Gone" }), null);
+  await assert.rejects(Core.runAction(s.id, { do: "log", tool: "Sleep", values: { nope: 1 } }));
+});
+
+test("a failed research or review never stops a build", async () => {
+  const ai = {
+    async research() { throw new Error("search is off"); },
+    async json(p) {
+      if (p.includes("intake step")) return { questions: [{ question: "Q?" }], research: ["topic"] };
+      if (p.includes("demanding reviewer")) throw new Error("busy");
+      return structuredClone(PLAN);
+    },
+  };
+  const { Core } = loadCore({ ai });
+  await Core.init({ name: "A" });
+  const b = await Core.startBuild("I can't sleep at night at all");
+  const events = [];
+  const s = await Core.generate(b.id, {}, (p) => p.phase === "stage" && p.state === "skip" && events.push(p.id));
+  assert.equal(s.modules.length, 4);
+  assert.deepEqual([...events], ["research", "review"]);
+});
+
+test("apps are really run: a runtime failure is sent back for repair until the test passes", async () => {
+  const asked = [], tested = [];
+  const code = (n) => `<div id="v">${n}</div><script>document.getElementById("v").title = "version ${n}";</script>`;
+  const ai = {
+    async json(p) {
+      if (p.includes("intake step")) return { questions: [{ question: "Q?" }] };
+      return { ...structuredClone(PLAN), modules: [...structuredClone(PLAN.modules), { type: "app", title: "Planner", config: { spec: "x".repeat(220) } }] };
+    },
+    async chat({ messages, onText }) { asked.push(messages[0].content); onText("x"); return code(asked.length); },
+  };
+  const { Core } = loadCore({ ai });
+  Core.setAppTester(async (c) => { tested.push(c); return tested.length < 3 ? "Uncaught error: foo is not defined." : null; });
+  await Core.init({ name: "A" });
+  const b = await Core.startBuild("I can't sleep at night at all");
+  const s = await Core.generate(b.id, {});
+  assert.equal(s.modules.find((m) => m.type === "app").config.code, code(3));
+  assert.match(asked[1], /run in a test browser and failed. Uncaught error: foo is not defined/);
+  // never passes: the last version that loads is kept
+  Core.setAppTester(async () => "Uncaught error: still broken.");
+  asked.length = 0;
+  const app = s.modules.find((m) => m.type === "app");
+  await Core.editApp(s.id, app.id, "Add a chart please");
+  assert.equal(asked.length, 4);
+  assert.ok(Core.solution(s.id).modules.find((m) => m.type === "app").config.code.length > 40);
+});
+
+test("splitActions hides action blocks, even half-streamed ones", () => {
+  const { ctx } = loadCore();
+  const r = ctx.splitActions('Nice.\n\n```action\n{"do":"open","tool":"Sleep"}\n```\n```action\n{bad}\n```');
+  assert.equal(r.text, "Nice.");
+  assert.equal(r.actions.length, 1);
+  assert.equal(ctx.splitActions('Nice.\n```action\n{"do":"op').text, "Nice.");
 });

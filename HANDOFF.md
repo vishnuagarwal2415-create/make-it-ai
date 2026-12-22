@@ -34,9 +34,12 @@ Example: "remove my specs" builds a "Clear Sight Plan" with these tools:
   - Server: `/api/ai/chat` and `/api/ai/json` accept `images` (JPEG/PNG/WebP/GIF and PDF data URLs, max 4).
   - Custom apps: `MIA.camera`, `MIA.ai(..., {images})`, `MIA.pickFile`, `MIA.listen`, `MIA.speak`, `MIA.location`, `MIA.download`, `MIA.notify`, `MIA.copy`, `MIA.vibrate`.
 - Build screen shows a live blueprint of tool cards with purpose and capability badges; solutions record the `expert` role they were designed as.
+- **Generation pipeline** (`core.js`): `startBuild` (questions + general research topics) → `researchFor` (web search in the background, cached on the build) → design call → `auditModules` + `reviewDesign`/`applyReview` (a fix never replaces a working tool with a broken one) → `normalizeSolution` → `buildMissingApps`. Research and review are optional: if they fail, the build goes on. The solution keeps `research` and `sources`.
+- **App test run** (`testApp` in `modules.js`, registered with `Core.setAppTester`): runs new code in a hidden 360px sandbox with AI and device calls stubbed; problems go back to the AI, up to three repairs.
+- **Coach actions**: replies may end with fenced `action` blocks; `splitActions` hides them, `resolveAction` checks them against the solution, and they run only when tapped.
 - **Code builder** (the `app` type):
   - It runs in a sandboxed iframe with no network access, and its data is saved through the `MIA.save` / `MIA.ai` bridge.
-  - The AI's code gets an automatic syntax check, and the AI repairs any errors it finds.
+  - The AI's code gets a syntax check and a real test run, and the AI repairs any errors found.
   - Users can choose Edit with AI, Fix with AI, Undo, Rebuild or View code.
 - **Add a tool**: describe any tool and the AI designs and builds it. Tools can also be renamed or removed.
 
@@ -52,7 +55,7 @@ Example: "remove my specs" builds a "Clear Sight Plan" with these tools:
   - `app.js` has the auth, per-user document store (`/api/kv`) and AI proxy routes, plus rate limits.
 - `hosted/build.mjs` builds `hosted/dist/make-it-ai.html`, the single-file claude.ai version, and `make-it-ai-public.html`, the public preview.
 - Tests:
-  - `npm test` runs 16 tests on SQLite.
+  - `npm test` runs 26 tests on SQLite (6 of them against a fake Claude API).
   - `npm run test:pg` runs the API tests on a temporary Postgres.
 
 ## Links already made (claude.ai artifacts, private to the owner)

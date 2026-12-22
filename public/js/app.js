@@ -251,7 +251,6 @@ async function startFromHome(text) {
 }
 
 // ---------------- Intake: questions → build ----------------
-const BUILD_STEPS = ["Reading your answers and history", "Thinking like a specialist for your problem", "Designing your tools and plan", "Personalizing every number, time and step"];
 function viewIntake(bid) {
   const b = Core.build(bid);
   if (!b) { toast("That build has expired. Start again.", true); return go("home"); }
@@ -286,65 +285,96 @@ function viewIntake(bid) {
   });
   const dicts = $$("[data-mic]", form).map((btn) => Device.dictateInto($(`[name="${btn.dataset.mic}"]`, form), btn));
   cleanups.push(() => dicts.forEach((d) => d.stop()));
-  form.onsubmit = async (e) => {
+  form.onsubmit = (e) => {
     e.preventDefault();
     dicts.forEach((d) => d.stop());
     const answers = {};
     b.questions.forEach((q) => { answers[q.id] = $(`[name="${q.id}"]`, form).value.trim(); });
+    showBuild(startBuildRun(bid, answers));
+  };
+  function showBuild(run) {
     $$("input, button", form).forEach((x) => (x.disabled = true));
-    const answered = b.questions.filter((q) => answers[q.id]);
+    const answered = b.questions.filter((q) => run.answers[q.id]);
     const out = $("#buildOut");
-    out.innerHTML = `<div class="m-user">${answered.length ? answered.map((q) => esc(answers[q.id])).join("\n") : "Skip the questions, just build it."}</div>
-      <div class="m-ai">${LOGO}<div class="body"><p>Building your solution…</p><ul class="steps-live">${BUILD_STEPS.map((s) => `<li><span class="dot">${icon("check", 11)}</span>${esc(s)}</li>`).join("")}</ul></div></div>`;
-    const sc = $("#intakeScroll");
-    sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" });
-    const list = $(".steps-live", out);
-    const lis = $$("li", list);
-    let k = 0;
-    const tick = () => { lis.forEach((li, i) => { li.className = i < k ? "done" : i === k ? "on" : ""; }); };
+    out.innerHTML = `<div class="m-user">${answered.length ? answered.map((q) => esc(run.answers[q.id])).join("\n") : "Skip the questions, just build it."}</div>
+      <div class="m-ai">${LOGO}<div class="body"><p class="row spread"><span>Building your solution…</span><span class="small muted mono" id="buildTime"></span></p><ul class="steps-live"></ul>
+        <p class="xs muted" id="buildHint">${Platform.ai.available ? "A thorough build takes a few minutes. You can use the rest of the app meanwhile, just keep this tab open." : ""}</p></div></div>`;
+    const sc = $("#intakeScroll"), list = $(".steps-live", out), clock = $("#buildTime");
+    const down = () => sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" });
+    const tick = () => { const t = Math.floor((Date.now() - run.startedAt) / 1000); clock.textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
     tick();
-    const timer = setInterval(() => { if (k < lis.length - 1) { k++; tick(); } }, 3200);
-    cleanups.push(() => clearInterval(timer));
-    const step = (text, cls = "on") => { const li = document.createElement("li"); li.className = cls; li.innerHTML = `<span class="dot">${icon("check", 11)}</span><span>${esc(text)}</span>`; list.append(li); return li; };
-    const codeSteps = new Map();
-    const onProgress = (p) => {
-      if (p.phase === "planned") {
-        clearInterval(timer); k = lis.length; tick();
-        step(`${p.expert ? `Working as your ${p.expert}: designed` : "Designed"} ${plural(p.modules.length, "tool")}`, "done");
+    const timer = setInterval(tick, 1000);
+    const steps = new Map();
+    const step = (id, text, cls) => {
+      let li = steps.get(id);
+      if (!li) { li = document.createElement("li"); li.innerHTML = `<span class="dot">${icon("check", 11)}</span><div class="grow" style="min-width:0"><div data-t></div></div>`; list.append(li); steps.set(id, li); }
+      li.className = cls;
+      $("[data-t]", li).textContent = text;
+      return li;
+    };
+    const card = (id) => $(`[data-bp="${CSS.escape(id)}"]`, out);
+    const onEvent = (p) => {
+      if (p.phase === "stage") {
+        const li = step(p.id, p.text, p.state === "on" ? "on" : p.state === "skip" ? "skip" : "done");
+        if (p.sources?.length) $(".grow", li).insertAdjacentHTML("beforeend", sourceChips(p.sources));
+        if (p.notes?.length) $(".grow", li).insertAdjacentHTML("beforeend", `<ul class="step-notes">${p.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`);
+      } else if (p.phase === "planned") {
         list.insertAdjacentHTML("afterend", `<div class="blueprint">${p.modules.map((x, i) => `<div class="bp-card" style="animation-delay:${i * 70}ms" data-bp="${esc(x.id || "")}">
           <div class="row" style="gap:10px"><span class="bp-ico">${icon(MODULE_META[x.type]?.icon || "sparkles", 17)}</span><div class="grow" style="min-width:0"><div class="bp-t">${esc(x.title)}</div><div class="xs muted">${esc(MODULE_META[x.type]?.name || "")}</div></div><span class="bp-st">${icon("check", 12)}</span></div>
           ${x.purpose ? `<div class="xs bp-p">${esc(x.purpose)}</div>` : ""}<div class="pws">${powerBadges(x.type)}</div>
           ${x.type === "app" ? `<div class="bp-code"><i></i></div>` : ""}</div>`).join("")}</div>`);
       } else if (p.phase === "code-start") {
-        codeSteps.set(p.id, step(`Writing the code for ${p.title}`));
-        $(`[data-bp="${CSS.escape(p.id)}"]`, out)?.classList.add("coding");
-      } else if (p.phase === "code" || p.phase === "fix") {
-        const li = codeSteps.get(p.id);
-        if (li) li.lastElementChild.textContent = p.phase === "fix" ? `Testing ${p.title}: fixing a problem it found` : `Writing the code for ${p.title} · ${(p.bytes / 1024).toFixed(1)} KB`;
-        const bar = $(`[data-bp="${CSS.escape(p.id)}"] .bp-code i`, out);
+        step(`code-${p.id}`, `Writing the code for ${p.title}`, "on");
+        card(p.id)?.classList.add("coding");
+      } else if (p.phase === "code" || p.phase === "fix" || p.phase === "test") {
+        step(`code-${p.id}`, p.phase === "fix" ? `Tested ${p.title}: fixing a problem it found` : p.phase === "test" ? `Running ${p.title} and clicking every button` : `Writing the code for ${p.title} · ${(p.bytes / 1024).toFixed(1)} KB`, "on");
+        const bar = card(p.id) && $(".bp-code i", card(p.id));
         if (bar && p.bytes) bar.style.width = `${Math.min(95, 8 + p.bytes / 400)}%`;
       } else if (p.phase === "code-done") {
-        const li = codeSteps.get(p.id);
-        if (li) { li.className = p.ok ? "done" : "fail"; li.lastElementChild.textContent = p.ok ? `Built and checked ${p.title}` : `${p.title} couldn't be built yet (you can retry inside the tool)`; }
-        const card = $(`[data-bp="${CSS.escape(p.id)}"]`, out);
-        if (card) { card.classList.remove("coding"); card.classList.add(p.ok ? "built" : "failed"); }
-      }
-      sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" });
+        step(`code-${p.id}`, p.ok ? `Built and tested ${p.title}` : `${p.title} couldn't be built yet (you can retry inside the tool)`, p.ok ? "done" : "fail");
+        const c = card(p.id);
+        if (c) { c.classList.remove("coding"); c.classList.add(p.ok ? "built" : "failed"); }
+      } else return;
+      if (p.phase !== "code") down();
     };
-    try {
-      const s = await Core.generate(bid, answers, onProgress);
+    // Replay what already happened (when coming back to a running build), then follow along.
+    const latest = new Map();
+    run.events.forEach((p, i) => { if (p.phase === "code") latest.set(p.id, i); });
+    run.events.forEach((p, i) => { if (p.phase !== "code" || latest.get(p.id) === i) onEvent(p); });
+    run.listeners.add(onEvent);
+    cleanups.push(() => { clearInterval(timer); run.listeners.delete(onEvent); });
+    down();
+    run.promise.then((s) => {
+      if (!out.isConnected) return;
       clearInterval(timer);
-      k = lis.length; tick();
-      step("Your coach and first message are ready", "done");
-      renderSidebar();
-      setTimeout(() => { if (location.hash === `#new-${bid}`) go(`s-${s.id}`); }, 500);
-    } catch (err) {
+      step("ready", "Your coach and first message are ready", "done");
+      down();
+      setTimeout(() => { if (location.hash === `#new-${bid}`) go(`s-${s.id}`); }, 700);
+    }, (err) => {
+      if (!out.isConnected) return;
       clearInterval(timer);
       $(".body", out.lastElementChild).innerHTML = `<p style="color:var(--danger)">${esc(err.message)}</p><div><button class="btn sm" id="retry">${icon("refresh", 14)} Try again</button></div>`;
       $("#retry").onclick = () => { out.innerHTML = ""; $$("input, button", form).forEach((x) => (x.disabled = false)); form.requestSubmit(); };
-    }
-  };
+    });
+  }
+  if (activeBuilds.has(bid)) showBuild(activeBuilds.get(bid));
 }
+
+/** Builds keep running while the user looks around; this holds their progress so the build page can pick it up again. */
+const activeBuilds = new Map();
+function startBuildRun(bid, answers) {
+  if (activeBuilds.has(bid)) return activeBuilds.get(bid);
+  const run = { answers, events: [], listeners: new Set(), startedAt: Date.now() };
+  activeBuilds.set(bid, run);
+  run.promise = Core.generate(bid, answers, (p) => { run.events.push(p); run.listeners.forEach((f) => f(p)); }).finally(() => activeBuilds.delete(bid));
+  run.promise.then((s) => {
+    renderSidebar();
+    if (location.hash !== `#new-${bid}`) toast(`${s.title} is ready. Find it in your solutions.`);
+  }, (e) => { if (location.hash !== `#new-${bid}`) toast(e.message, true); });
+  return run;
+}
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
+const sourceChips = (list) => `<div class="srcs">${list.map((x) => `<a class="src" href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" title="${esc(x.title || x.url)}">${icon("globe", 12)}<span>${esc(hostOf(x.url))}</span></a>`).join("")}</div>`;
 
 // ---------------- Solution workspace ----------------
 function askCoachFor(sid) {
@@ -439,7 +469,7 @@ function openMenu(anchor, items) {
   $$("button", menu).forEach((b) => (b.onclick = () => { close(); items[b.dataset.i][2](); }));
 }
 const TOOL_IDEAS = ["A calculator for my monthly budget", "A checklist of documents I need", "An AI that writes my replies", "A game to practice this every day", "A counter for glasses of water"];
-function addToolDialog(s) {
+function addToolDialog(s, prefill = "") {
   if (s.modules.length >= MAX_MODULES) return toast(`A solution can have up to ${MAX_MODULES} tools. Remove one first.`, true);
   modal({
     title: "Add a tool",
@@ -457,7 +487,8 @@ function addToolDialog(s) {
       const res = await Core.addTool(s.id, req, (p) => {
         if (p.phase === "code-start") show(`Writing the code for ${p.title}…`);
         else if (p.phase === "code") show(`Writing the code for ${p.title} · ${(p.bytes / 1024).toFixed(1)} KB`);
-        else if (p.phase === "fix") show("Testing the code and fixing a problem…");
+        else if (p.phase === "test") show("Running it to check that everything works…");
+        else if (p.phase === "fix") show("Found a problem. Fixing the code…");
       });
       if (res.error) toast(`${res.module.title} was added, but its code couldn't be written yet: ${res.error}`, true);
       else toast(res.message);
@@ -466,7 +497,30 @@ function addToolDialog(s) {
     },
   });
   const form = $(".modal-bg:last-child form");
+  if (prefill) form.req.value = prefill;
   $$("[data-idea]", form).forEach((b) => (b.onclick = () => { form.req.value = b.textContent; form.req.focus(); }));
+}
+/** Redesign the solution from a request (used by the coach's "change" button). */
+function changeDialog(s, prefill = "") {
+  modal({
+    title: "Change this solution",
+    body: `<p class="small muted">I'll redesign <b>${esc(s.title)}</b> with this change and keep your data for the tools that stay.</p>
+      <textarea class="textarea" name="req" rows="4" maxlength="2000">${esc(prefill)}</textarea><div class="small muted" data-prog></div>`,
+    confirm: "Apply change",
+    onConfirm: async (form) => {
+      const prog = $("[data-prog]", form);
+      const show = (t) => { prog.innerHTML = `<span class="spinner"></span> ${esc(t)}`; };
+      show("Redesigning…");
+      await Core.refine(s.id, form.req.value.trim(), (p) => {
+        if (p.phase === "code-start") show(`Writing the code for ${p.title}…`);
+        else if (p.phase === "test") show(`Testing ${p.title}…`);
+        else if (p.phase === "stage" && p.state === "on") show(`${p.text}…`);
+      });
+      toast("Solution updated.");
+      renderSidebar();
+      if (location.hash.startsWith(`#s-${s.id}`)) go(`s-${s.id}`);
+    },
+  });
 }
 function renameSolution(s) {
   modal({ title: "Rename solution", body: `<input class="input" name="t" value="${esc(s.title)}" maxlength="60">`, confirm: "Rename",
@@ -573,8 +627,8 @@ function tabCoach(s, body, convId) {
       ${c && c.messages.length ? `<button class="btn ghost icon sm" id="delChat" aria-label="Delete chat" title="Delete chat">${icon("trash", 15)}</button>` : ""}</div>
     <div class="chat-scroll" id="chatScroll"><div class="thread" id="thread"></div></div>
     <div class="chat-foot"><div class="att-row" id="attRow" hidden></div><div class="composer compact" id="chatComposer">
-      <div class="comp-tools"><button class="cbtn" id="attBtn" aria-label="Add photo, file or location" title="Add photo, file or location">${icon("plus", 18)}</button></div>
-      <textarea rows="1" placeholder="Message your ${esc(s.title)} coach"></textarea>
+      <div class="comp-tools"><button class="cbtn" id="attBtn" aria-label="Add photo, file or location" title="Add photo, file or location">${icon("plus", 18)}</button>${Platform.ai.available && Platform.ai.web ? `<button class="cbtn" id="webBtn" aria-pressed="false" aria-label="Search the web for the next answer" title="Search the web for the next answer">${icon("globe", 17)}</button>` : ""}</div>
+      <textarea rows="1" placeholder="Message your coach"></textarea>
       <button class="cbtn" id="micBtn" aria-label="Dictate" title="Dictate">${icon("mic", 17)}</button>
       <button class="cbtn" id="voiceBtn" aria-label="Voice mode" title="Voice mode: talk hands-free">${icon("headphones", 17)}</button>
       <button class="send" aria-label="Send">${icon("arrowUp", 16)}</button></div>
@@ -586,11 +640,34 @@ function tabCoach(s, body, convId) {
       ${s.starters?.length ? `<div class="chips">${s.starters.map((x, i) => `<button class="chip" data-st="${i}">${esc(x)}</button>`).join("")}</div>` : ""}</div>`;
     $$("[data-st]", thread).forEach((b) => (b.onclick = () => send(s.starters[b.dataset.st])));
   };
+  const ACTION_ICONS = { open: "arrowRight", log: "check", add_item: "plus", add_tool: "wand", change: "wand" };
+  const actionButtons = (m) => {
+    const list = splitActions(m.content).actions.map((a, i) => [Core.resolveAction(s, a), i]).filter(([r]) => r);
+    return list.length ? `<div class="acts">${list.map(([r, i]) => { const done = m.done?.includes(i); return `<button class="btn sm act" data-act="${m.id}:${i}" ${done ? "disabled" : ""}>${icon(done ? "check" : ACTION_ICONS[r.action], 14)} ${esc(r.label)}</button>`; }).join("")}</div>` : "";
+  };
+  async function runActionButton(btn) {
+    const [id, i] = btn.dataset.act.split(":").map(Number);
+    const msg = Core.conversation(c.id)?.messages.find((x) => x.id === id);
+    const cur = Core.solution(s.id), a = msg && splitActions(msg.content).actions[i], r = a && Core.resolveAction(cur, a);
+    if (!r) return toast("That tool has changed, so this can't be done any more.", true);
+    if (r.action === "open") return go(`s-${s.id}-${r.module.id}`);
+    if (r.action === "add_tool") return addToolDialog(cur, r.request);
+    if (r.action === "change") return changeDialog(cur, r.request);
+    btn.disabled = true;
+    try {
+      toast(await Core.runAction(s.id, a));
+      await Core.markActionDone(c.id, id, i);
+      c = Core.conversation(c.id);
+      $("svg", btn).outerHTML = icon("check", 14);
+    } catch (e) { btn.disabled = false; toast(e.message, true); }
+  }
   const msgHtml = (m) => (m.role === "user"
     ? `<div class="m-user">${m.thumbs?.length ? `<div class="m-imgs">${m.thumbs.map((t) => `<img src="${esc(t)}" alt="Attached photo">`).join("")}</div>` : ""}${userText(m.content)}</div>`
-    : `<div class="m-ai">${LOGO}<div class="grow" style="min-width:0"><div class="body prose">${md(m.content)}</div><div class="m-acts"><button class="mini" data-say aria-label="Read aloud" title="Read aloud">${icon("speaker", 14)}</button><button class="mini" data-cp aria-label="Copy" title="Copy">${icon("copy", 14)}</button></div></div></div>`);
+    : `<div class="m-ai">${LOGO}<div class="grow" style="min-width:0"><div class="body prose">${md(splitActions(m.content).text)}</div>${m.sources?.length ? sourceChips(m.sources) : ""}${actionButtons(m)}<div class="m-acts"><button class="mini" data-say aria-label="Read aloud" title="Read aloud">${icon("speaker", 14)}</button><button class="mini" data-cp aria-label="Copy" title="Copy">${icon("copy", 14)}</button></div></div></div>`);
   const draw = () => { if (!c || !c.messages.length) return drawEmpty(); thread.innerHTML = c.messages.map(msgHtml).join(""); scroller.scrollTop = scroller.scrollHeight; };
   thread.addEventListener("click", (e) => {
+    const act = e.target.closest("[data-act]");
+    if (act) return runActionButton(act);
     const b = e.target.closest("[data-say],[data-cp]");
     if (!b) return;
     const text = b.closest(".m-ai")?.querySelector(".body")?.innerText || "";
@@ -608,6 +685,10 @@ function tabCoach(s, body, convId) {
     sendBtn.setAttribute("aria-label", busy ? "Stop" : "Send");
     sendBtn.disabled = false;
   };
+  let web = false;
+  const webBtn = $("#webBtn");
+  const setWeb = (on) => { web = on; if (webBtn) { webBtn.classList.toggle("on", on); webBtn.setAttribute("aria-pressed", String(on)); } };
+  if (webBtn) webBtn.onclick = () => { setWeb(!web); $("textarea", composer).focus(); };
   let attach = [];
   const attRow = $("#attRow");
   const drawAtt = () => {
@@ -631,18 +712,18 @@ function tabCoach(s, body, convId) {
     ctrl = new AbortController();
     setBusy(true);
     let raf = 0, latest = "";
+    const useWeb = web;
+    if (useWeb) setWeb(false);
     try {
       const reply = await Core.sendMessage(c.id, text, (t) => {
         latest = t;
-        if (!raf) raf = requestAnimationFrame(() => { raf = 0; const stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80; live.innerHTML = md(latest); if (stick) scroller.scrollTop = scroller.scrollHeight; });
-      }, ctrl.signal, images);
+        if (!raf) raf = requestAnimationFrame(() => { raf = 0; const stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80; live.innerHTML = md(splitActions(latest).text); if (stick) scroller.scrollTop = scroller.scrollHeight; });
+      }, ctrl.signal, images, { web: useWeb, onSearch: () => { if (!latest) live.innerHTML = `<p class="muted row" style="gap:8px"><span class="spinner"></span> Searching the web…</p>`; } });
       cancelAnimationFrame(raf);
       if (reply === null) { live.closest(".m-ai").remove(); thread.lastElementChild?.remove(); }
       else {
-        live.innerHTML = md(reply);
-        live.insertAdjacentHTML("afterend", `<div class="m-acts"><button class="mini" data-say aria-label="Read aloud" title="Read aloud">${icon("speaker", 14)}</button><button class="mini" data-cp aria-label="Copy" title="Copy">${icon("copy", 14)}</button></div>`);
-        const wrap = live.parentElement; if (!wrap.classList.contains("grow")) { const g = document.createElement("div"); g.className = "grow"; g.style.minWidth = "0"; live.before(g); g.append(live, live.nextElementSibling); }
-        if (opts.voice) await speakThen(reply);
+        live.closest(".m-ai").outerHTML = msgHtml(Core.conversation(c.id).messages.at(-1));
+        if (opts.voice) await speakThen(splitActions(reply).text);
       }
       c = Core.conversation(c.id);
     } catch (e) {
@@ -683,7 +764,7 @@ function tabCoach(s, body, convId) {
         try { const p = await Device.location(); attach.push({ kind: "loc", text: `(My current location: latitude ${p.lat}, longitude ${p.lon}, ±${p.accuracy} m. Use it for local advice: climate, time zone, local services and customs.)`, label: "Location" }); drawAtt(); upd(); }
         catch (err) { toast(err.message, true); }
       }],
-      ["download", "Export this chat", () => { if (!c?.messages.length) return toast("Nothing to export yet."); Device.download(`${s.title} - ${c.title}.md`, c.messages.map((x) => `**${x.role === "user" ? "You" : "Coach"}:** ${x.content}`).join("\n\n"), "text/markdown"); }],
+      ["download", "Export this chat", () => { if (!c?.messages.length) return toast("Nothing to export yet."); Device.download(`${s.title} - ${c.title}.md`, c.messages.map((x) => `**${x.role === "user" ? "You" : "Coach"}:** ${x.role === "user" ? x.content : splitActions(x.content).text}`).join("\n\n"), "text/markdown"); }],
     ]);
   };
   // Voice mode: listen -> send -> read the reply aloud -> listen again, until stopped.
@@ -734,6 +815,7 @@ function tabAbout(s, body) {
         <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn primary" id="refineBtn">${icon("wand", 15)} Rebuild</button></div></div>
       ${s.problem ? `<div class="card"><div class="card-head"><h3>${icon("clipboard", 17)} What you told me</h3></div><p style="white-space:pre-wrap">${esc(s.problem)}</p>
         ${(s.intake || []).length ? `<div class="list" style="margin-top:12px">${s.intake.map((x) => `<div class="list-row"><div class="grow"><div class="small muted">${esc(x.question)}</div><div>${esc(x.answer || "Skipped")}</div></div></div>`).join("")}</div>` : ""}</div>` : ""}
+      ${s.research ? `<details class="card"><summary style="cursor:pointer;font-weight:600">Research behind this solution</summary><div class="prose" style="margin-top:12px">${md(s.research)}</div>${s.sources?.length ? `<div class="small muted" style="margin-top:12px">Sources</div>${sourceChips(s.sources)}` : ""}</details>` : ""}
       <details class="card"><summary style="cursor:pointer;font-weight:600">Coach instructions</summary><p class="small muted" style="white-space:pre-wrap;margin-top:12px">${esc(s.coachPrompt)}</p></details>
       <div class="card" style="border-color:color-mix(in srgb, var(--danger) 30%, var(--border))"><div class="row spread wrap"><div><h3>Delete solution</h3><p class="small muted">Removes it with all its data and chats.</p></div><button class="btn danger" id="delSol">${icon("trash", 15)} Delete</button></div></div>
     </div></div></div>`;
@@ -742,7 +824,7 @@ function tabAbout(s, body) {
     const btn = e.currentTarget, text = $("#refineText").value.trim();
     if (text.length < 3) return toast("Tell me what you'd like to change.", true);
     btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Rebuilding…`;
-    const onProgress = (p) => { if (!btn.isConnected) return; btn.innerHTML = `<span class="spinner"></span> ${p.phase === "code-start" || p.phase === "code" ? `Coding ${esc(p.title)}…` : p.phase === "fix" ? "Fixing a problem…" : "Rebuilding…"}`; };
+    const onProgress = (p) => { if (!btn.isConnected) return; btn.innerHTML = `<span class="spinner"></span> ${p.phase === "code-start" || p.phase === "code" ? `Coding ${esc(p.title)}…` : p.phase === "fix" ? "Fixing a problem…" : p.phase === "test" ? `Testing ${esc(p.title)}…` : p.phase === "stage" ? "Checking the design…" : "Rebuilding…"}`; };
     try { await Core.refine(s.id, text, onProgress); toast("Solution updated."); go(`s-${s.id}`); }
     catch (err) { toast(err.message, true); if (btn.isConnected) { btn.disabled = false; btn.innerHTML = `${icon("wand", 15)} Rebuild`; } }
   };

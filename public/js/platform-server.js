@@ -9,9 +9,10 @@ const Platform = (() => {
   async function call(method, url, body) {
     const res = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
+    // Slow AI calls start answering before they finish, so a late failure arrives as {error} with status 200.
+    if (!res.ok || typeof data.error === "string") {
       const e = new Error(data.error || `Request failed (${res.status})`);
-      e.status = res.status;
+      e.status = data.status || res.status;
       throw e;
     }
     return data;
@@ -19,15 +20,24 @@ const Platform = (() => {
   const ai = {
     available: false,
     vision: true,
+    web: false,
     async json(prompt, { tier, images } = {}) {
-      return (await call("POST", "/api/ai/json", { prompt, tier, ...(images?.length ? { images } : {}) })).value;
+      const { value } = await call("POST", "/api/ai/json", { prompt, tier, ...(images?.length ? { images } : {}) });
+      if (value === undefined) throw new Error("The connection to the AI was interrupted. Please try again.");
+      return value;
     },
-    async chat({ system, messages, onText, signal, kind }) {
-      const res = await fetch("/api/ai/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ system, messages, kind }), signal });
+    /** Web research: {text, sources: [{url, title}]}. */
+    async research(prompt) {
+      const { text, sources } = await call("POST", "/api/ai/research", { prompt });
+      return { text: text || "", sources: sources || [] };
+    },
+    /** web: true lets Claude search the web; onSearch() fires when it does and onSources(list) gives the pages it used. */
+    async chat({ system, messages, onText, onSearch, onSources, web, signal, kind }) {
+      const res = await fetch("/api/ai/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ system, messages, kind, ...(web ? { web: true } : {}) }), signal });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "The AI request failed.");
       const reader = res.body.getReader();
       const dec = new TextDecoder();
-      let buf = "", text = "";
+      let buf = "", text = "", finished = false;
       try {
         for (;;) {
           const { value, done } = await reader.read();
@@ -41,6 +51,9 @@ const Platform = (() => {
             const data = JSON.parse(chunk.match(/^data: (.*)$/m)?.[1] || "{}");
             if (ev === "delta") { text += data.text; onText(text); }
             else if (ev === "replace") { text = data.text; onText(text); }
+            else if (ev === "search") onSearch?.();
+            else if (ev === "sources") onSources?.(data.sources || []);
+            else if (ev === "done") finished = true;
             else if (ev === "error") throw new Error(data.error);
           }
         }
@@ -48,6 +61,7 @@ const Platform = (() => {
         if (e.name === "AbortError") e.partial = text;
         throw e;
       }
+      if (!finished && (kind === "code" || !text)) throw new Error("The connection to the AI was interrupted. Please try again.");
       return text;
     },
   };
@@ -65,6 +79,7 @@ const Platform = (() => {
     async init() {
       const status = await call("GET", "/api/status").catch(() => ({}));
       ai.available = status.aiMode === "live";
+      ai.web = !!status.web;
       try {
         const { user } = await call("GET", "/api/auth/me");
         return { user };

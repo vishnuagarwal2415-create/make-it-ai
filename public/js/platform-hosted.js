@@ -34,13 +34,31 @@ const Platform = (() => {
   const ai = {
     available: false,
     vision: true,
+    web: false,
+    /** Web research: {text, sources: [{url, title}]}. */
+    async research(prompt) {
+      try { const r = await sample(prompt, { webSearch: true }); return { text: r.text, sources: r.sources || [] }; }
+      catch (e) { throw aiError(e); }
+    },
     async json(prompt, { tier, images } = {}) {
       const blobs = await imageBlobs(images);
       try { return await sample.json(blobs ? prompt : noImages(prompt, images), { modelTier: tier === "quick" ? "quick" : "default", ...(blobs ? { images: blobs } : {}) }); }
       catch (e) { throw aiError(e); }
     },
-    async chat({ system, messages, onText, signal }) {
+    /** With web: true only publicSystem and the latest question are sent: search terms can reach outside providers. */
+    async chat({ system, publicSystem, messages, onText, onSearch, onSources, web, signal }) {
       let last = "";
+      if (web && ai.web) {
+        try {
+          onSearch?.();
+          const r = await sample(`${publicSystem || ""}\n\n${messages[messages.length - 1].content}`, { cache: false, webSearch: true, signal, onText: ({ text }) => { last = text; onText(text); } });
+          onSources?.(r.sources || []);
+          return r.text;
+        } catch (e) {
+          if (e?.code === "cancelled") { const err = new Error("aborted"); err.name = "AbortError"; err.partial = e.text || last; throw err; }
+          throw aiError(e);
+        }
+      }
       try {
         // Images travel with the call (from the latest user turn); older turns keep only their text.
         const lastImgs = messages[messages.length - 1]?.images;
@@ -102,6 +120,7 @@ const Platform = (() => {
       } else mode = "local";
       sample = s;
       ai.available = !!s;
+      if (s) ai.web = !!(await Promise.race([s.limits?.().catch(() => null), new Promise((r) => setTimeout(r, 3000))]))?.webSearch;
       return { user: { name: me?.name || "", email: "" } };
     },
     async logout() {},

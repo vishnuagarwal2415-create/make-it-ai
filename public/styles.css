@@ -442,6 +442,20 @@ p { margin: 0; }
 /* ---------- Responsive ---------- */
 /* ---------- newer tools ---------- */
 .heat i.rest { background: transparent; border: 1px dashed var(--border-strong); }
+.steps-live > li { align-items: flex-start; }
+.steps-live > li .dot { margin-top: 2px; }
+.steps-live > li.skip { color: var(--muted); }
+.steps-live > li.skip .dot { border-style: dashed; color: transparent; }
+.steps-live > li:not(.done) .dot svg { opacity: 0; }
+.steps-live .step-notes { list-style: disc; margin: 6px 0 2px; padding-left: 18px; }
+.steps-live .step-notes li { display: list-item; font-size: 13px; color: var(--muted); margin: 2px 0; }
+.srcs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.src { display: inline-flex; align-items: center; gap: 5px; max-width: 220px; height: 24px; padding: 0 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; color: var(--text-2); text-decoration: none; }
+.src:hover { background: var(--hover); color: var(--text); }
+.src span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.act { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.cbtn.on { background: var(--accent-weak); color: var(--accent-text); }
 .steps-live li.fail { color: var(--warn); }
 .steps-live li.fail .dot { border-color: var(--warn); }
 .tabs .add-tab { color: var(--muted); border-bottom-color: transparent; margin-left: 4px; }

@@ -1006,13 +1006,37 @@ const APP_BRIDGE = `(() => {
   };
   window.MIA = api;
   const report = (msg) => { const now = Date.now(); if (now - lastErr < 400) return; lastErr = now; post({ type: "error", message: String(msg).slice(0, 800) }); };
-  addEventListener("error", (e) => report((e.message || "Script error") + (e.lineno ? " (line " + e.lineno + ")" : "")));
+  addEventListener("error", (e) => report((e.message || "Script error") + (e.lineno > __OFFSET__ ? " (line " + (e.lineno - __OFFSET__) + " of the code)" : "")));
   addEventListener("unhandledrejection", (e) => { const r = e.reason; report("Unhandled error: " + (r && r.message ? r.message : r)); });
   addEventListener("submit", (e) => e.preventDefault(), true);
   addEventListener("click", (e) => { const a = e.target.closest && e.target.closest("a[href]"); if (a && !a.getAttribute("href").startsWith("#")) e.preventDefault(); }, true);
   const size = () => post({ type: "height", h: Math.ceil(Math.max(document.body.scrollHeight, document.body.offsetHeight)) });
   addEventListener("DOMContentLoaded", () => { new ResizeObserver(size).observe(document.body); size(); post({ type: "ready" }); });
   addEventListener("load", size);
+  if (boot.test) addEventListener("load", async () => {
+    // Test run: look at the first screen, then use the tool like an impatient person would.
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const shown = (el) => el.getClientRects().length > 0;
+    await wait(350);
+    post({ type: "probe", text: document.body.innerText.trim().length, visual: [...document.body.querySelectorAll("canvas,svg,input,button,img")].filter(shown).length, width: document.documentElement.scrollWidth, room: innerWidth });
+    const clicked = new WeakSet();
+    for (let i = 0; i < 25; i++) {
+      for (const el of document.querySelectorAll("input,textarea,select")) {
+        if (el.dataset.miaTested || el.disabled || !shown(el) || /^(checkbox|radio|file|hidden|button|submit|color|range)$/.test(el.type)) continue;
+        el.dataset.miaTested = "1";
+        if (el.tagName !== "SELECT" && !el.value) el.value = el.type === "number" ? "5" : el.type === "date" ? boot.today : el.type === "time" ? "09:00" : /^(text|search|textarea)$/.test(el.type) ? "Test" : "";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      const next = [...document.querySelectorAll("button,[role=button],input[type=checkbox],.chip")].find((b) => !b.disabled && !clicked.has(b) && shown(b));
+      if (!next) break;
+      clicked.add(next);
+      next.click();
+      await wait(45);
+    }
+    await wait(450);
+    post({ type: "tested" });
+  });
 })();`;
 function appDocument(code, boot, color) {
   const cs = getComputedStyle(document.documentElement);
@@ -1020,12 +1044,60 @@ function appDocument(code, boot, color) {
   const dark = cs.colorScheme === "dark" || document.documentElement.dataset.theme === "dark";
   const theme = `:root{${APP_TOKENS.map((k) => `${k}:${v(k)}`).join(";")};--accent:${v(`--t-${color}`) || v("--accent")};--accent-soft:${v(`--t-${color}-w`) || v("--accent-weak")};--font:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;color-scheme:${dark ? "dark" : "light"}}`;
   const json = JSON.stringify(boot).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  const page = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'">
 <style>${theme}\n${APP_CSS}</style>
 <script>${APP_BRIDGE.replace("__BOOT__", () => json)}<\/script>
-</head><body>${code}</body></html>`;
+</head><body>`;
+  // Errors are reported with line numbers of the app's own code, so the AI can find them.
+  return `${page.replaceAll("__OFFSET__", String(page.split("\n").length - 1))}${code}</body></html>`;
 }
+/**
+ * Really run an AI-written app in an invisible phone-sized sandbox with every device and AI call stubbed.
+ * Resolves a description of what went wrong, or null when it works (or the test couldn't finish).
+ */
+function testApp(code, { s, state }) {
+  return new Promise((resolve) => {
+    const token = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+    const frame = document.createElement("iframe");
+    frame.setAttribute("sandbox", "allow-scripts allow-forms");
+    frame.setAttribute("aria-hidden", "true");
+    frame.tabIndex = -1;
+    // Kept on screen (browsers pause frames that are off screen), but invisible and untouchable.
+    frame.style.cssText = "position:fixed;left:0;top:0;width:360px;height:640px;border:0;opacity:0;pointer-events:none;z-index:-1";
+    const errors = [];
+    const finish = () => {
+      clearTimeout(timer);
+      window.removeEventListener("message", onMsg);
+      frame.remove();
+      resolve(errors.length ? [...new Set(errors)].slice(0, 4).join(" ") : null);
+    };
+    const timer = setTimeout(finish, 12000);
+    const reply = (seq, ok, value) => frame.contentWindow?.postMessage({ __mia: token, type: "ai:done", seq, ok, ...(ok ? { value } : { error: value }) }, "*");
+    const onMsg = (e) => {
+      if (e.source !== frame.contentWindow || e.data?.__mia !== token) return;
+      const msg = e.data;
+      if (msg.type === "error") errors.push(`Uncaught error: ${String(msg.message).slice(0, 400)}.`);
+      else if (msg.type === "probe") {
+        if (!msg.text && !msg.visual) errors.push("The first screen is empty: nothing is shown.");
+        if (msg.width > msg.room + 6) errors.push(`On a ${msg.room}px-wide phone the content is ${msg.width}px wide, so it scrolls sideways.`);
+      } else if (msg.type === "save" && String(msg.json).length > 100_000) errors.push("It saves more than 100 KB of data.");
+      else if (msg.type === "ai") reply(msg.seq, false, "The AI is busy. Try again.");
+      else if (msg.type === "call") {
+        if (msg.name === "location") reply(msg.seq, false, "Location isn't available.");
+        else reply(msg.seq, true, ["speak", "stopSpeaking", "download", "copy", "notify", "vibrate"].includes(msg.name) ? true : null);
+      } else if (msg.type === "tested") finish();
+    };
+    window.addEventListener("message", onMsg);
+    frame.srcdoc = appDocument(code, {
+      id: token, test: true, state: state ?? null, today: dayKey(), user: { name: Core.profile().name },
+      solution: { title: s.title, problem: String(s.problem || s.tagline || "").slice(0, 600) },
+    }, s.color);
+    document.body.append(frame);
+  });
+}
+Core.setAppTester(testApp);
+
 /** Run a long AI job for an app module, showing progress in whichever copy of the module is on screen. */
 function runAppJob(ctx, label, job) {
   const { state } = ctx;
@@ -1034,7 +1106,7 @@ function runAppJob(ctx, label, job) {
   state.refresh?.();
   const progress = (p) => {
     if (!state.busy) return;
-    state.busy.detail = p.phase === "fix" ? "Found a problem in the code. Fixing it…" : p.bytes ? `Writing code · ${(p.bytes / 1024).toFixed(1)} KB` : p.phase === "plan" ? "Designing the tool…" : state.busy.detail;
+    state.busy.detail = p.phase === "fix" ? "Found a problem in the code. Fixing it…" : p.phase === "test" ? "Running it to check that everything works…" : p.bytes ? `Writing code · ${(p.bytes / 1024).toFixed(1)} KB` : p.phase === "plan" ? "Designing the tool…" : state.busy.detail;
     const el = state.root?.isConnected && $("[data-busy-detail]", state.root);
     if (el) el.textContent = state.busy.detail;
   };
